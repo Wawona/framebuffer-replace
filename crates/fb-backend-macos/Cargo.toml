@@ -7,3 +7,6 @@ publish.workspace = true
 
 [dependencies]
 fb-contract = { path = "../fb-contract" }
+
+[build-dependencies]
+cc = "1"

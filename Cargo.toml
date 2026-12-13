@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fb-contract", "crates/fb-manifest", "crates/fb-backend-macos", "crates/fb-backend-ios"]
+members = ["crates/fb-contract", "crates/fb-manifest", "crates/fb-backend-macos", "crates/fb-backend-ios", "lab/vphone-harness"]
 
 [workspace.package]
 edition = "2021"
