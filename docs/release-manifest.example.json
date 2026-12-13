@@ -1,0 +1,48 @@
+{
+  "project": "framebuffer-replace",
+  "version": "0.1.0",
+  "git_commit": "cb434e42835fef80413b12a3ab7f6d91a13756ec",
+  "git_repository": "https://github.com/Wawona/framebuffer-replace",
+  "platform": "macOS",
+  "package_architecture": "macos-arm64",
+  "executable_architecture": "arm64",
+  "deployment_profile": "macos-experimental-tarball",
+  "supported_os_builds": [
+    {
+      "os": "macOS",
+      "builds_tested": [],
+      "notes": "Example only. No macOS artifact published yet. Fill builds_tested after probe runs on named hosts."
+    }
+  ],
+  "required_capabilities": [
+    "Developer machine with Xcode toolchain to consume static lib",
+    "No automatic WindowServer replacement from this tarball"
+  ],
+  "experimental": true,
+  "artifact": {
+    "basename": "FramebufferReplace-0.1.0-macOS-arm64.tar.gz",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "size_bytes": 0
+  },
+  "source_provenance": {
+    "entries": [
+      {
+        "repository": "https://github.com/Wawona/framebuffer-replace",
+        "commit": "cb434e42835fef80413b12a3ab7f6d91a13756ec",
+        "role": "primary"
+      },
+      {
+        "repository": "https://github.com/Wawona/iomfb-rs",
+        "commit": "7d952c5bfd2ee791a5abc6a9be40f8d6951fa339",
+        "role": "ios-present-dependency-when-enabled-not-shipped-in-contract-only-tarball"
+      }
+    ]
+  },
+  "license": {
+    "spdx": "MIT",
+    "text_url": "https://github.com/Wawona/framebuffer-replace/blob/development/LICENSE"
+  },
+  "known_limitations": "docs/KNOWN-LIMITATIONS.md",
+  "recovery_documentation": "docs/RECOVERY.md",
+  "compatibility_matrix_ref": "p1-macos-tarball"
+}

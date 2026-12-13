@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wawona.io/schemas/framebuffer-replace-release-manifest.json",
+  "title": "FramebufferReplace release manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "project",
+    "version",
+    "git_commit",
+    "git_repository",
+    "platform",
+    "package_architecture",
+    "executable_architecture",
+    "deployment_profile",
+    "supported_os_builds",
+    "required_capabilities",
+    "experimental",
+    "artifact",
+    "source_provenance",
+    "license",
+    "known_limitations",
+    "recovery_documentation"
+  ],
+  "properties": {
+    "project": {
+      "const": "framebuffer-replace"
+    },
+    "version": {
+      "type": "string",
+      "description": "Semver or CalVer of the framebuffer-replace release"
+    },
+    "git_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "git_repository": {
+      "const": "https://github.com/Wawona/framebuffer-replace"
+    },
+    "platform": {
+      "enum": ["macOS", "iOS"]
+    },
+    "package_architecture": {
+      "type": "string",
+      "description": "dpkg Architecture or macOS package label (iphoneos-arm64, iphoneos-arm, macos-arm64)"
+    },
+    "executable_architecture": {
+      "enum": ["arm64", "x86_64", "arm64e"],
+      "description": "Mach-O CPU type of the shipped binary or static archive members"
+    },
+    "deployment_profile": {
+      "enum": [
+        "macos-experimental-tarball",
+        "ios-trollstore-tipa",
+        "ios-sileo-rootless",
+        "ios-sileo-rootful",
+        "ios-sileo-roothide"
+      ]
+    },
+    "supported_os_builds": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["os", "builds_tested", "notes"],
+        "properties": {
+          "os": { "type": "string" },
+          "builds_tested": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "required_capabilities": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Human-readable capability names (e.g. TrollStore install, jailbreak APT, SIP fully disabled for consumer app)"
+    },
+    "experimental": {
+      "const": true
+    },
+    "artifact": {
+      "type": "object",
+      "required": ["basename", "sha256", "size_bytes"],
+      "properties": {
+        "basename": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "source_provenance": {
+      "type": "object",
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["repository", "commit", "role"],
+            "properties": {
+              "repository": { "type": "string" },
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "role": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "license": {
+      "type": "object",
+      "required": ["spdx", "text_url"],
+      "properties": {
+        "spdx": { "const": "MIT" },
+        "text_url": {
+          "type": "string",
+          "const": "https://github.com/Wawona/framebuffer-replace/blob/development/LICENSE"
+        }
+      }
+    },
+    "known_limitations": {
+      "type": "string",
+      "description": "URL or repo-relative path to limitations prose"
+    },
+    "recovery_documentation": {
+      "type": "string",
+      "description": "URL or repo-relative path to RECOVERY.md"
+    },
+    "compatibility_matrix_ref": {
+      "type": "string",
+      "description": "Path to compatibility-matrix.toml row id"
+    },
+    "release_approval": {
+      "type": "object",
+      "required": ["approved_by", "approved_at", "ticket"],
+      "properties": {
+        "approved_by": { "type": "string" },
+        "approved_at": { "type": "string", "format": "date-time" },
+        "ticket": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "fb-backend-ios"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fb-contract = { path = "../fb-contract" }

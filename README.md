@@ -50,3 +50,11 @@ replacement is not automated.
 iomfb-rs stays its own repository. This tree does not vendor it. iLand's
 `framebufferd` path is disruptive macOS research and is not copied. Linux DRM
 emulation is excluded.
+
+## Experimental distribution (FRAMEBUFFER-003)
+
+Mode B packaging for repo.wawona.io and GitHub is **prepared but not published**.
+See `docs/PACKAGING.md`, release manifest schema in `docs/release-manifest.schema.json`,
+compatibility rows in `docs/compatibility-matrix.toml`, and gates in
+`docs/RELEASE-GATES.md`. Ordinary Wawona store-safe releases must not include
+these artifacts.

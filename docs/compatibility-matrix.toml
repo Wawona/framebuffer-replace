@@ -1,0 +1,112 @@
+# Evidence-based compatibility. Each boolean is independent.
+# Allowed values: true | false | not_run | blocked
+# Do not derive a single "compatibility percent" from this file.
+
+[meta]
+project = "framebuffer-replace"
+updated = "2026-12-12"
+publication_status = "not_published"
+
+# Gate definitions (documentation only)
+[gate_definitions]
+compiled = "Sources build for the profile"
+package_generated = "Installable artifact produced with manifest + checksum"
+installation_verified = "Installed on representative device or prefix without error"
+capability_probe_verified = "fb-contract inspect path or backend probe completed"
+offscreen_presentation_verified = "Pixels submitted to backend without claiming physical panel"
+physical_framebuffer_verified = "Documented proof of scanout / IOMFB swap on physical display"
+alt_display_env_verified = "e.g. vphone guest or Classic macOS session with recorded evidence"
+recovery_verified = "RECOVERY.md steps executed successfully on test device"
+
+# --- Profile rows ---
+
+[p1-macos-tarball]
+deployment_profile = "macos-experimental-tarball"
+platform = "macOS"
+architecture = "arm64"
+supported_os_builds = []
+compiled = "not_run"
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+notes = "fb-contract unit tests pass on host; no macOS backend crate yet"
+
+[p2-ios-tipa]
+deployment_profile = "ios-trollstore-tipa"
+platform = "iOS"
+architecture = "iphoneos-arm64"
+supported_os_builds = []
+compiled = "not_run"
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+notes = "No tipa recipe in tree yet. Do not claim device support"
+
+[p3-ios-sileo-rootless]
+deployment_profile = "ios-sileo-rootless"
+platform = "iOS"
+architecture = "iphoneos-arm64"
+jailbreak_scheme = "rootless"
+supported_os_builds = []
+compiled = "not_run"
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+notes = "Requires separate deb recipe under repo.wawona.io when approved"
+
+[p4-ios-sileo-rootful]
+deployment_profile = "ios-sileo-rootful"
+platform = "iOS"
+architecture = "iphoneos-arm"
+jailbreak_scheme = "rootful"
+supported_os_builds = []
+compiled = "not_run"
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+
+[p5-ios-sileo-roothide]
+deployment_profile = "ios-sileo-roothide"
+platform = "iOS"
+architecture = "iphoneos-arm64e"
+jailbreak_scheme = "roothide"
+supported_os_builds = []
+compiled = "blocked"
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+notes = "Publish only after RootHide-specific install test row flips from blocked"
+
+[contract-only-host]
+deployment_profile = "n/a"
+platform = "host"
+architecture = "n/a"
+compiled = true
+package_generated = "not_run"
+installation_verified = "not_run"
+capability_probe_verified = "not_run"
+offscreen_presentation_verified = "not_run"
+physical_framebuffer_verified = "not_run"
+alt_display_env_verified = "not_run"
+recovery_verified = "not_run"
+notes = "cargo test -p fb-contract: 8 passed (2026-12-12). Not an installable profile"
