@@ -10,10 +10,21 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerId(pub u64);
 
-/// Explicit human authorization for a disruptive laboratory session.
-/// Absence means the backend may inspect capabilities and must not claim the display.
+/// Operator intent recorded inside this process.
+/// This is not an operating-system entitlement, a sandbox exception, or
+/// proof that this process owns a physical display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LabAuthorization(pub u64);
+
+/// How far a result was actually checked. A state-machine `Phase::Active`
+/// is only `Mock` until a later test records a stronger observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    Mock,
+    Offscreen,
+    NativePresent,
+    PhysicalDisplay,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -74,6 +85,7 @@ pub struct DisplaySession {
     owner: Option<OwnerId>,
     auth: Option<LabAuthorization>,
     capabilities: Option<Capabilities>,
+    evidence: Evidence,
 }
 
 impl DisplaySession {
@@ -83,7 +95,12 @@ impl DisplaySession {
             owner: None,
             auth: None,
             capabilities: None,
+            evidence: Evidence::Mock,
         }
+    }
+
+    pub fn evidence(&self) -> Evidence {
+        self.evidence
     }
 
     pub fn phase(&self) -> Phase {
@@ -128,11 +145,11 @@ impl DisplaySession {
     /// Claims the display. Requires a prior `authorize`. A second owner fails
     /// and leaves the existing owner in place.
     pub fn activate(&mut self, owner: OwnerId) -> Result<(), Reject> {
-        if self.phase != Phase::Authorized || self.auth.is_none() {
-            return Err(Reject::NotAuthorized);
-        }
         if self.owner.is_some() {
             return Err(Reject::CompetingOwner);
+        }
+        if self.phase != Phase::Authorized || self.auth.is_none() {
+            return Err(Reject::NotAuthorized);
         }
         self.owner = Some(owner);
         self.phase = Phase::Active;
@@ -159,6 +176,12 @@ impl DisplaySession {
     }
 }
 
+impl Default for DisplaySession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameOutcome {
     Submitted,
@@ -167,7 +190,8 @@ pub enum FrameOutcome {
     Cancelled { content_id: u64 },
 }
 
-/// One terminal outcome per content id. Submission is not display.
+/// Display-slot bookkeeping for one backend. This is not `wp_presentation`.
+/// Wawona's compositor owns protocol feedback. Submission is not display.
 #[derive(Default)]
 pub struct FrameLog {
     terminal: BTreeSet<u64>,
@@ -217,6 +241,16 @@ mod tests {
     }
 
     #[test]
+    fn mock_active_is_not_physical_ownership() {
+        let mut s = DisplaySession::new();
+        s.inspect(ready_caps()).unwrap();
+        s.authorize(LabAuthorization(1)).unwrap();
+        s.activate(OwnerId(1)).unwrap();
+        assert_eq!(s.phase(), Phase::Active);
+        assert_eq!(s.evidence(), Evidence::Mock);
+    }
+
+    #[test]
     fn mode_a_is_not_this_backend() {
         assert_ne!(Profile::ModeARootless, Profile::ModeBMacosDirect);
     }
@@ -251,7 +285,10 @@ mod tests {
         let mut s = DisplaySession::new();
         assert_eq!(s.inspect(caps), Err(Reject::UnsupportedBuild));
         assert_eq!(s.phase(), Phase::Failed);
-        assert_eq!(s.authorize(LabAuthorization(1)), Err(Reject::IllegalTransition));
+        assert_eq!(
+            s.authorize(LabAuthorization(1)),
+            Err(Reject::IllegalTransition)
+        );
         assert_eq!(s.phase(), Phase::Failed);
     }
 
