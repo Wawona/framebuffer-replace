@@ -82,6 +82,19 @@ fn main() {
                 .unwrap_or_else(|| "com.aspauldingcode.framebuffer-replace.lab".into());
             std::process::exit(run(Command::new("python3").arg(&py).args(["launch", &id])));
         }
+        "artifact" => {
+            let path = args.next().expect("artifact path");
+            let meta = fs::metadata(&path).expect("artifact metadata");
+            println!("bytes {}", meta.len());
+            println!("method not_inferred_from_extension");
+            std::process::exit(run(Command::new("shasum").args(["-a", "256", &path])));
+        }
+        "snapshots" => {
+            let cli = vphone_cli().expect("vphone-cli");
+            std::process::exit(run(Command::new(cli).args([
+                "vm", "snapshot", "list", "wawona-jb",
+            ])));
+        }
         "shot" => {
             let path = args.next().expect("png path");
             std::process::exit(run(Command::new("python3").arg(&py).args([
@@ -92,7 +105,7 @@ fn main() {
             ])));
         }
         _ => {
-            eprintln!("usage: fb-vphone <guest|install <tipa>|launch [bundle]|shot <png>>");
+            eprintln!("usage: fb-vphone <guest|artifact <file>|snapshots|install <tipa>|launch [bundle]|shot <png>>");
             std::process::exit(2);
         }
     }

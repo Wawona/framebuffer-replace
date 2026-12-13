@@ -7,6 +7,15 @@ use fb_contract::{Capabilities, PixelFormat, Profile, Reject};
 pub const IOMFB_RS_REPOSITORY: &str = "https://github.com/Wawona/iomfb-rs";
 pub const IOMFB_RS_COMMIT: &str = "7d952c5bfd2ee791a5abc6a9be40f8d6951fa339";
 
+/// Byte offset of a BGRA pixel. `None` when the write would pass `alloc`.
+pub fn checked_px_offset(bpr: usize, x: usize, y: usize, alloc: usize) -> Option<usize> {
+    let row = y.checked_mul(bpr)?;
+    let col = x.checked_mul(4)?;
+    let off = row.checked_add(col)?;
+    let end = off.checked_add(4)?;
+    if end > alloc { None } else { Some(off) }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeProbe {
     pub linked: bool,
@@ -39,18 +48,25 @@ pub fn probe_linked() -> NativeProbe {
 }
 
 #[cfg(target_os = "ios")]
-fn put_px(base: *mut u8, bpr: usize, x: usize, y: usize, px: [u8; 4]) {
+fn put_px(base: *mut u8, bpr: usize, alloc: usize, x: usize, y: usize, px: [u8; 4]) -> bool {
+    let Some(off) = checked_px_offset(bpr, x, y, alloc) else {
+        return false;
+    };
     unsafe {
-        let p = base.add(y * bpr + x * 4);
+        let p = base.add(off);
         std::ptr::copy_nonoverlapping(px.as_ptr(), p, 4);
     }
+    true
 }
 
 #[cfg(target_os = "ios")]
-fn get_px(base: *const u8, bpr: usize, x: usize, y: usize) -> [u8; 4] {
+fn get_px(base: *const u8, bpr: usize, alloc: usize, x: usize, y: usize) -> [u8; 4] {
+    let Some(off) = checked_px_offset(bpr, x, y, alloc) else {
+        return [0, 0, 0, 0];
+    };
     let mut px = [0u8; 4];
     unsafe {
-        std::ptr::copy_nonoverlapping(base.add(y * bpr + x * 4), px.as_mut_ptr(), 4);
+        std::ptr::copy_nonoverlapping(base.add(off), px.as_mut_ptr(), 4);
     }
     px
 }
@@ -70,6 +86,7 @@ pub fn paint_iosurface() -> String {
     let id = surface.id();
     let fourcc = surface.fourcc();
     let raw = surface.as_ptr();
+    let alloc = unsafe { iosurface_alloc_size(raw) };
     let locked = unsafe { iosurface_lock(raw) };
     if locked != 0 {
         return format!("lock_failed {locked}");
@@ -87,23 +104,112 @@ pub fn paint_iosurface() -> String {
     let alpha = [76u8, 51, 26, 128];
     let w = width as usize;
     let h = height as usize;
-    put_px(base, bpr, 0, 0, tl);
-    put_px(base, bpr, w - 1, 0, tr);
-    put_px(base, bpr, 0, h - 1, bl);
-    put_px(base, bpr, w - 1, h - 1, br);
-    put_px(base, bpr, 2, h - 2, marker);
-    put_px(base, bpr, 3, 1, alpha);
-    let got_tl = get_px(base, bpr, 0, 0);
-    let got_tr = get_px(base, bpr, w - 1, 0);
-    let got_bl = get_px(base, bpr, 0, h - 1);
-    let got_br = get_px(base, bpr, w - 1, h - 1);
-    let got_mk = get_px(base, bpr, 2, h - 2);
-    let got_al = get_px(base, bpr, 3, 1);
-    unsafe { iosurface_unlock(raw) };
+    if !put_px(base, bpr, alloc, 0, 0, tl)
+        || !put_px(base, bpr, alloc, w - 1, 0, tr)
+        || !put_px(base, bpr, alloc, 0, h - 1, bl)
+        || !put_px(base, bpr, alloc, w - 1, h - 1, br)
+        || !put_px(base, bpr, alloc, 2, h - 2, marker)
+        || !put_px(base, bpr, alloc, 3, 1, alpha)
+    {
+        unsafe { iosurface_unlock(raw) };
+        return "write_past_alloc".into();
+    }
+    // Horizontal bar on row 2 and a vertical bar on column 1. Frame 3 is the
+    // blue byte of pixel (4, 2). These are pixels, not a text label.
+    for x in 1..w - 1 {
+        if get_px(base, bpr, alloc, x, 2) == [0, 0, 0, 0]
+            && !put_px(base, bpr, alloc, x, 2, [0, 0, 32, 255])
+        {
+            unsafe { iosurface_unlock(raw) };
+            return "write_past_alloc".into();
+        }
+    }
+    for y in 1..h - 1 {
+        if get_px(base, bpr, alloc, 1, y) == [0, 0, 0, 0]
+            && !put_px(base, bpr, alloc, 1, y, [0, 32, 0, 255])
+        {
+            unsafe { iosurface_unlock(raw) };
+            return "write_past_alloc".into();
+        }
+    }
+    if !put_px(base, bpr, alloc, 4, 2, [3, 0, 0, 255]) {
+        unsafe { iosurface_unlock(raw) };
+        return "write_past_alloc".into();
+    }
+    let got_tl = get_px(base, bpr, alloc, 0, 0);
+    let got_tr = get_px(base, bpr, alloc, w - 1, 0);
+    let got_bl = get_px(base, bpr, alloc, 0, h - 1);
+    let got_br = get_px(base, bpr, alloc, w - 1, h - 1);
+    let got_mk = get_px(base, bpr, alloc, 2, h - 2);
+    let got_al = get_px(base, bpr, alloc, 3, 1);
+    let got_frame = get_px(base, bpr, alloc, 4, 2);
+    if got_tl != tl || got_tr != tr || got_bl != bl || got_br != br || got_mk != marker || got_al != alpha
+        || got_frame != [3, 0, 0, 255]
+    {
+        unsafe { iosurface_unlock(raw) };
+        return "pixel_mismatch".into();
+    }
+    let Some(span) = bpr.checked_mul(h) else {
+        unsafe { iosurface_unlock(raw) };
+        return "alloc_overflow".into();
+    };
+    if alloc < span {
+        unsafe { iosurface_unlock(raw) };
+        return format!("alloc_short {alloc}");
+    }
+    let mut packed = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let px = get_px(base, bpr, alloc, x, y);
+            let i = (y * w + x) * 4;
+            packed[i..i + 4].copy_from_slice(&px);
+        }
+    }
+    if let Ok(mut slot) = last_packed().lock() {
+        *slot = packed;
+    }
+    let unlocked = unsafe { iosurface_unlock(raw) };
+    let gpu = metal_limit();
+    let presented = userspace_present(raw);
     drop(surface);
     format!(
-        "FRAME fb-probe-3 w={width} h={height} bpr={bpr} id={id} fourcc={fourcc:08x} tl={got_tl:?} tr={got_tr:?} bl={got_bl:?} br={got_br:?} marker={got_mk:?} alpha={got_al:?} present=not_called released=1"
+        "cpu_fill w={width} h={height} bpr={bpr} alloc={alloc} id={id} fourcc={fourcc:08x} frame_b=3 unlock={unlocked} {gpu} {presented} hardware_iomfb=not_called"
     )
+}
+
+#[cfg(target_os = "ios")]
+fn metal_limit() -> String {
+    let Some(dev) = iomfb::MetalDevice::system() else {
+        return "metal_device=null gpu_pattern=not_run".into();
+    };
+    match dev.new_queue() {
+        None => "metal_queue=null gpu_pattern=not_run".into(),
+        Some(_) => "metal_device=ok gpu_pattern=not_run clear_is_not_the_pattern".into(),
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn userspace_present(surface: *mut core::ffi::c_void) -> String {
+    iomfb::set_channel(Some(iomfb::Channel::TrollStore));
+    if iomfb::configure_userland(7, 5).is_err() {
+        return "userspace_present=configure_failed".into();
+    }
+    match iomfb::Display::main() {
+        Err(err) => format!("userspace_present=open_err:{err:?}"),
+        Ok(display) => match display.present_iosurface(surface) {
+            Ok(status) => format!(
+                "path=userland_bookkeeping callback=unset token:{} wait:{:?} hardware=not_called",
+                status.token, status.wait
+            ),
+            Err(err) => format!("userspace_present=err:{err:?}"),
+        },
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn last_packed() -> &'static std::sync::Mutex<Vec<u8>> {
+    static LAST_PACKED: std::sync::OnceLock<std::sync::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
+    LAST_PACKED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
 #[cfg(target_os = "ios")]
@@ -123,11 +229,43 @@ unsafe fn iosurface_unlock(raw: *mut core::ffi::c_void) -> i32 {
 }
 
 #[cfg(target_os = "ios")]
+unsafe fn iosurface_alloc_size(raw: *mut core::ffi::c_void) -> usize {
+    unsafe extern "C" {
+        fn IOSurfaceGetAllocSize(buffer: *mut core::ffi::c_void) -> usize;
+    }
+    unsafe { IOSurfaceGetAllocSize(raw) }
+}
+
+#[cfg(target_os = "ios")]
 unsafe fn iosurface_base(raw: *mut core::ffi::c_void) -> *mut u8 {
     unsafe extern "C" {
         fn IOSurfaceGetBaseAddress(buffer: *mut core::ffi::c_void) -> *mut u8;
     }
     unsafe { IOSurfaceGetBaseAddress(raw) }
+}
+
+/// Tightly packed BGRA copy of the last paint. Stride padding is not included.
+/// Drawing this in UIKit is not an IOMFB present.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn fb_ios_pixels(out: *mut u8, cap: usize, width: *mut u32, height: *mut u32) -> i32 {
+    if out.is_null() || width.is_null() || height.is_null() {
+        return -1;
+    }
+    let _ = paint_iosurface();
+    let guard = match last_packed().lock() {
+        Ok(g) => g,
+        Err(_) => return -1,
+    };
+    if guard.len() < 7 * 5 * 4 || guard.len() > cap {
+        return -1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(guard.as_ptr(), out, guard.len());
+        *width = 7;
+        *height = 5;
+    }
+    0
 }
 
 /// C string for the lab tipa. Does not present to the panel.
@@ -175,6 +313,14 @@ mod tests {
     fn pin_is_full_commit() {
         assert_eq!(IOMFB_RS_COMMIT.len(), 40);
         assert!(IOMFB_RS_REPOSITORY.contains("iomfb-rs"));
+    }
+
+    #[test]
+    fn stride_offset_rejects_past_alloc() {
+        assert_eq!(checked_px_offset(128, 0, 0, 128), Some(0));
+        assert_eq!(checked_px_offset(128, 6, 4, 128 * 5), Some(4 * 128 + 24));
+        assert_eq!(checked_px_offset(128, 0, 5, 128 * 5), None);
+        assert_eq!(checked_px_offset(usize::MAX, 1, 1, usize::MAX), None);
     }
 
     #[test]
