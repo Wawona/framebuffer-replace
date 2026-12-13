@@ -50,7 +50,7 @@ stage=$(mktemp -d)
 app=$stage/Payload/FramebufferProbe.app
 mkdir -p "$app"
 cp "$here/Info.plist" "$app/Info.plist"
-plutil -replace CFBundleVersion -string 4 "$app/Info.plist"
+plutil -replace CFBundleVersion -string 5 "$app/Info.plist"
 swiftc -sdk "$sdk" -target arm64-apple-ios15.0 -O \
   -module-name FramebufferProbe \
   "$here/main.swift" \
@@ -61,7 +61,7 @@ swiftc -sdk "$sdk" -target arm64-apple-ios15.0 -O \
 out_dir=${FB_TIP_OUT:-$HOME/.vphone/artifacts/framebuffer-004f}
 mkdir -p "$out_dir"
 short=$(printf '%s' "$rev" | cut -c1-7)
-tipa=$out_dir/FramebufferProbe-${short}-build4.tipa
+tipa=$out_dir/FramebufferProbe-${short}-build5.tipa
 rm -f "$tipa"
 ( cd "$stage" && zip -qr "$tipa" Payload )
 printf 'source %s\n' "$rev"

@@ -132,7 +132,7 @@ pub fn paint_iosurface() -> String {
             return "write_past_alloc".into();
         }
     }
-    if !put_px(base, bpr, alloc, 4, 2, [3, 0, 0, 255]) {
+    if !put_px(base, bpr, alloc, 4, 2, [5, 0, 0, 255]) {
         unsafe { iosurface_unlock(raw) };
         return "write_past_alloc".into();
     }
@@ -144,7 +144,7 @@ pub fn paint_iosurface() -> String {
     let got_al = get_px(base, bpr, alloc, 3, 1);
     let got_frame = get_px(base, bpr, alloc, 4, 2);
     if got_tl != tl || got_tr != tr || got_bl != bl || got_br != br || got_mk != marker || got_al != alpha
-        || got_frame != [3, 0, 0, 255]
+        || got_frame != [5, 0, 0, 255]
     {
         unsafe { iosurface_unlock(raw) };
         return "pixel_mismatch".into();
@@ -169,12 +169,14 @@ pub fn paint_iosurface() -> String {
         *slot = packed;
     }
     let unlocked = unsafe { iosurface_unlock(raw) };
-    let gpu = metal_limit();
-    let presented = userspace_present(raw);
     drop(surface);
-    format!(
-        "cpu_fill w={width} h={height} bpr={bpr} alloc={alloc} id={id} fourcc={fourcc:08x} frame_b=3 unlock={unlocked} {gpu} {presented} hardware_iomfb=not_called"
-    )
+    let text = format!(
+        "cpu_fill w={width} h={height} bpr={bpr} alloc={alloc} id={id} fourcc={fourcc:08x} frame_b=5 unlock={unlocked} metal=not_called present=not_called"
+    );
+    if let Ok(mut slot) = last_meta().lock() {
+        *slot = text.clone();
+    }
+    text
 }
 
 #[cfg(target_os = "ios")]
@@ -189,6 +191,7 @@ fn metal_limit() -> String {
 }
 
 #[cfg(target_os = "ios")]
+#[allow(dead_code)]
 fn userspace_present(surface: *mut core::ffi::c_void) -> String {
     iomfb::set_channel(Some(iomfb::Channel::TrollStore));
     if iomfb::configure_userland(7, 5).is_err() {
@@ -207,6 +210,11 @@ fn userspace_present(surface: *mut core::ffi::c_void) -> String {
 }
 
 #[cfg(target_os = "ios")]
+fn last_meta() -> &'static std::sync::Mutex<String> {
+    static LAST_META: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+    LAST_META.get_or_init(|| std::sync::Mutex::new(String::new()))
+}
+
 fn last_packed() -> &'static std::sync::Mutex<Vec<u8>> {
     static LAST_PACKED: std::sync::OnceLock<std::sync::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
     LAST_PACKED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -268,6 +276,34 @@ pub extern "C" fn fb_ios_pixels(out: *mut u8, cap: usize, width: *mut u32, heigh
     0
 }
 
+/// No IOSurface, Metal, or display call.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn fb_ios_ping(buf: *mut i8, cap: usize) -> i32 {
+    write_c_str(buf, cap, "ping=ok")
+}
+
+/// Metal device query only. Does not draw and does not present.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn fb_ios_metal(buf: *mut i8, cap: usize) -> i32 {
+    write_c_str(buf, cap, &metal_limit())
+}
+
+#[cfg(target_os = "ios")]
+fn write_c_str(buf: *mut i8, cap: usize, text: &str) -> i32 {
+    if buf.is_null() || cap < 8 {
+        return -1;
+    }
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(cap - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast(), n);
+        *buf.add(n) = 0;
+    }
+    0
+}
+
 /// C string for the lab tipa. Does not present to the panel.
 #[cfg(target_os = "ios")]
 #[no_mangle]
@@ -275,7 +311,10 @@ pub extern "C" fn fb_ios_probe_json(buf: *mut i8, cap: usize) -> i32 {
     if buf.is_null() || cap < 8 {
         return -1;
     }
-    let text = paint_iosurface();
+    let text = last_meta().lock().map(|g| g.clone()).unwrap_or_default();
+    if text.is_empty() {
+        return write_c_str(buf, cap, "no_capture");
+    }
     let bytes = text.as_bytes();
     let n = bytes.len().min(cap - 1);
     unsafe {
