@@ -6,6 +6,33 @@
 project = "framebuffer-replace"
 updated = "2026-12-12"
 publication_status = "not_published"
+# FRAMEBUFFER-003 is historical preparation. Laboratory files below are not
+# release packages and are not on repo.wawona.io or GitHub Releases.
+
+[laboratory.ios_probe_build3]
+kind = "local_lab_tipa"
+path = "~/.vphone/artifacts/framebuffer-004d/FramebufferProbe-build3.tipa"
+sha256 = "b2dfc7e1520d653410eb3653af77ef9d07ac54425f9db182b1d43204d1e3c018"
+bundle_id = "com.aspauldingcode.framebuffer-replace.lab"
+cf_bundle_version = "3"
+guest_install = "apps.install container on wawona-jb before snapshot fb-004d-baseline"
+trollstore_install = "not_run"
+distribution_profile = "none"
+
+[laboratory.ios_probe_build4]
+kind = "local_lab_tipa"
+path = "~/.vphone/artifacts/framebuffer-004f/FramebufferProbe-98abf29-build4.tipa"
+sha256 = "ef8a1b1d0426a6255c4105cb5d5c5f2637967612bd961ca95da23364d6a09d45"
+source_revision = "98abf29bd0eb6f04b87a969ad798b120f27b318a"
+bundle_id = "com.aspauldingcode.framebuffer-replace.lab"
+cf_bundle_version = "4"
+signer = "~/.vphone/tools/ldid v2.1.5-procursus8"
+signer_sha256 = "99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df"
+guest_install = "not_run"
+rendered_image = "not_run"
+metal_execution = "not_run"
+display_submission = "not_run"
+distribution_profile = "none"
 
 # Gate definitions (documentation only)
 [gate_definitions]
@@ -48,7 +75,7 @@ offscreen_presentation_verified = "not_run"
 physical_framebuffer_verified = "not_run"
 alt_display_env_verified = "not_run"
 recovery_verified = "not_run"
-notes = "No tipa recipe in tree yet. Do not claim device support"
+notes = "Release tipa is not generated. Local lab tipas are under [laboratory] and are not this profile."
 
 [p3-ios-sileo-rootless]
 deployment_profile = "ios-sileo-rootless"
