@@ -1,0 +1,177 @@
+// Rotating IOSurface slots. Not the historical bounce copy.
+// A slot stays checked out until simulated completion or retirement.
+// Simulated completion is not native display completion.
+// This file does not call presentSurface.
+
+#import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
+#include <stdint.h>
+#include <string.h>
+
+#define FB_POOL_SLOTS 3
+
+typedef struct {
+    IOSurfaceRef surface;
+    int inflight;
+    uint64_t generation;
+} FbSlot;
+
+static FbSlot g_slots[FB_POOL_SLOTS];
+static uint32_t g_w;
+static uint32_t g_h;
+static uint64_t g_pool_copied;
+static uint64_t g_next_gen = 1;
+
+static IOSurfaceRef make_bgra(uint32_t w, uint32_t h) {
+    int bpr = (int)w * 4;
+    int alloc = bpr * (int)h;
+    NSDictionary *props = @{
+        (id)kIOSurfaceWidth: @(w),
+        (id)kIOSurfaceHeight: @(h),
+        (id)kIOSurfaceBytesPerElement: @4,
+        (id)kIOSurfaceBytesPerRow: @(bpr),
+        (id)kIOSurfaceAllocSize: @(alloc),
+        (id)kIOSurfacePixelFormat: @(0x42475241),
+    };
+    return IOSurfaceCreate((CFDictionaryRef)props);
+}
+
+static void drop_slots(void) {
+    for (int i = 0; i < FB_POOL_SLOTS; i++) {
+        if (g_slots[i].surface) {
+            CFRelease(g_slots[i].surface);
+            g_slots[i].surface = NULL;
+        }
+        g_slots[i].inflight = 0;
+        g_slots[i].generation = 0;
+    }
+}
+
+int fb_pool_configure(uint32_t w, uint32_t h) {
+    for (int i = 0; i < FB_POOL_SLOTS; i++) {
+        if (g_slots[i].inflight) {
+            return -2;
+        }
+    }
+    drop_slots();
+    g_w = 0;
+    g_h = 0;
+    if (w == 0 || h == 0) {
+        return -1;
+    }
+    for (int i = 0; i < FB_POOL_SLOTS; i++) {
+        g_slots[i].surface = make_bgra(w, h);
+        if (!g_slots[i].surface) {
+            drop_slots();
+            return -1;
+        }
+    }
+    g_w = w;
+    g_h = h;
+    return 0;
+}
+
+uint32_t fb_pool_acquire(uint64_t *generation) {
+    for (int i = 0; i < FB_POOL_SLOTS; i++) {
+        if (g_slots[i].surface && !g_slots[i].inflight) {
+            g_slots[i].inflight = 1;
+            g_slots[i].generation = g_next_gen++;
+            if (generation) {
+                *generation = g_slots[i].generation;
+            }
+            return (uint32_t)IOSurfaceGetID(g_slots[i].surface);
+        }
+    }
+    return 0;
+}
+
+static FbSlot *slot_for(uint32_t id) {
+    for (int i = 0; i < FB_POOL_SLOTS; i++) {
+        if (g_slots[i].surface && (uint32_t)IOSurfaceGetID(g_slots[i].surface) == id) {
+            return &g_slots[i];
+        }
+    }
+    return NULL;
+}
+
+int fb_pool_paint(uint32_t id, const uint8_t px[4]) {
+    FbSlot *slot = slot_for(id);
+    if (!slot || !slot->inflight || !px) {
+        return -1;
+    }
+    IOSurfaceLock(slot->surface, 0, NULL);
+    uint8_t *base = IOSurfaceGetBaseAddress(slot->surface);
+    size_t bpr = IOSurfaceGetBytesPerRow(slot->surface);
+    if (!base) {
+        IOSurfaceUnlock(slot->surface, 0, NULL);
+        return -1;
+    }
+    for (uint32_t y = 0; y < g_h; y++) {
+        for (uint32_t x = 0; x < g_w; x++) {
+            memcpy(base + y * bpr + x * 4, px, 4);
+        }
+    }
+    IOSurfaceUnlock(slot->surface, 0, NULL);
+    return 0;
+}
+
+int fb_pool_pixel(uint32_t id, uint32_t x, uint32_t y, uint8_t out[4]) {
+    FbSlot *slot = slot_for(id);
+    if (!slot || !out) {
+        return -1;
+    }
+    IOSurfaceLock(slot->surface, kIOSurfaceLockReadOnly, NULL);
+    const uint8_t *base = IOSurfaceGetBaseAddress(slot->surface);
+    size_t bpr = IOSurfaceGetBytesPerRow(slot->surface);
+    if (!base) {
+        IOSurfaceUnlock(slot->surface, kIOSurfaceLockReadOnly, NULL);
+        return -1;
+    }
+    memcpy(out, base + (size_t)y * bpr + (size_t)x * 4, 4);
+    IOSurfaceUnlock(slot->surface, kIOSurfaceLockReadOnly, NULL);
+    return 0;
+}
+
+int fb_pool_simulated_complete(uint32_t id, uint64_t generation) {
+    FbSlot *slot = slot_for(id);
+    if (!slot || !slot->inflight || slot->generation != generation) {
+        return -1;
+    }
+    slot->inflight = 0;
+    return 0;
+}
+
+IOSurfaceRef fb_pool_checked_surface(uint32_t id, uint64_t generation) {
+    FbSlot *slot = slot_for(id);
+    if (!slot || !slot->inflight || slot->generation != generation) {
+        return NULL;
+    }
+    if ((uint32_t)IOSurfaceGetWidth(slot->surface) == 0) {
+        return NULL;
+    }
+    return slot->surface;
+}
+
+void fb_pool_note_copied(uint64_t bytes) {
+    g_pool_copied += bytes;
+}
+
+void fb_pool_retire(uint32_t id) {
+    FbSlot *slot = slot_for(id);
+    if (!slot) {
+        return;
+    }
+    CFRelease(slot->surface);
+    slot->surface = NULL;
+    slot->inflight = 0;
+}
+
+uint64_t fb_pool_bytes_copied(void) {
+    return g_pool_copied;
+}
+
+void fb_pool_shutdown(void) {
+    drop_slots();
+    g_w = 0;
+    g_h = 0;
+}

@@ -190,6 +190,126 @@ pub enum FrameOutcome {
     Cancelled { content_id: u64 },
 }
 
+/// Default iOS channel in the pinned iomfb-rs. This is not an IOMFB userclient.
+///
+/// `GpuSwapchain::present` calls `Display::present_iosurface`, which calls
+/// `swap_begin`, `swap_set_layer`, and `swap_end`. On `Channel::TrollStore`
+/// those land in `userland::Userland`: an atomic token and a stored pointer.
+/// `swap_end` invokes `PresentFn` only when one was registered. Nothing here
+/// calls `IOMobileFramebufferSwapSetLayer`. `restore` clears that pointer and
+/// may call the same callback with a null surface. Jailbreak `GetMainDisplay`
+/// is a different endpoint and is not claimed by this report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IosUserspaceEndpoint {
+    pub submission: &'static str,
+    pub restore: &'static str,
+}
+
+pub fn ios_trollstore_endpoint() -> IosUserspaceEndpoint {
+    IosUserspaceEndpoint {
+        submission: "unavailable: userland pointer store, no IOConnect",
+        restore: "unavailable: clears the stored pointer, no panel restore",
+    }
+}
+
+/// One compositor surface inside a composed frame. Not a Wayland object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfacePiece {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Owned composed pixels. Metadata alone is not this resource.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposedOutput {
+    pub output_id: u64,
+    pub frame_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: PixelFormat,
+    pub pixels: Vec<u8>,
+    /// IOSurface id when the frame was stored in a pool slot. Zero means no native resource.
+    pub native_id: u64,
+    /// Pool generation that owns `native_id`. Zero when `native_id` is zero.
+    pub native_generation: u64,
+}
+
+/// Frame handed from the compositor to an output backend.
+/// The caller keeps the pixel storage. This struct does not own a GPU resource.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposedFrame {
+    pub output_id: u64,
+    pub frame_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub damage_x: u32,
+    pub damage_y: u32,
+    pub damage_w: u32,
+    pub damage_h: u32,
+    pub surfaces: Vec<SurfacePiece>,
+}
+
+/// Test output. `native_scanout` is always false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandoffOutcome {
+    Rejected { frame_id: u64 },
+    /// Explicit simulation. Not a native completion event.
+    SimulatedComplete { frame_id: u64 },
+}
+
+#[derive(Debug)]
+pub struct TestOutput {
+    pub accepted_ids: Vec<u64>,
+    pub native_scanout: bool,
+    pub session_active: bool,
+}
+
+impl TestOutput {
+    pub fn new() -> Self {
+        Self {
+            accepted_ids: Vec::new(),
+            native_scanout: false,
+            session_active: false,
+        }
+    }
+
+    /// Records the frame id and rejects. Does not take the pixels.
+    pub fn submit_output(&mut self, frame: &ComposedOutput) -> HandoffOutcome {
+        self.accepted_ids.push(frame.frame_id);
+        self.session_active = false;
+        self.native_scanout = false;
+        HandoffOutcome::Rejected {
+            frame_id: frame.frame_id,
+        }
+    }
+
+    /// Records the frame id and rejects. Does not take the frame.
+    pub fn submit(&mut self, frame: &ComposedFrame) -> HandoffOutcome {
+        self.accepted_ids.push(frame.frame_id);
+        self.session_active = false;
+        self.native_scanout = false;
+        HandoffOutcome::Rejected {
+            frame_id: frame.frame_id,
+        }
+    }
+
+    pub fn simulate_complete(&self, frame_id: u64) -> HandoffOutcome {
+        HandoffOutcome::SimulatedComplete { frame_id }
+    }
+}
+
+impl Default for TestOutput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Display-slot bookkeeping for one backend. This is not `wp_presentation`.
 /// Wawona's compositor owns protocol feedback. Submission is not display.
 #[derive(Default)]
@@ -317,5 +437,57 @@ mod tests {
     #[test]
     fn row_origin_is_per_producer() {
         assert_ne!(RowOrigin::Top, RowOrigin::Bottom);
+    }
+
+    #[test]
+    fn composed_handoff_rejects_without_scanout() {
+        let frame = ComposedFrame {
+            output_id: 1,
+            frame_id: 9,
+            width: 20,
+            height: 10,
+            format: PixelFormat::Bgra8,
+            damage_x: 0,
+            damage_y: 0,
+            damage_w: 20,
+            damage_h: 10,
+            surfaces: vec![
+                SurfacePiece { id: 1, x: 0, y: 0, z: 0, width: 10, height: 10 },
+                SurfacePiece { id: 2, x: 4, y: 2, z: 1, width: 8, height: 6 },
+            ],
+        };
+        let mut out = TestOutput::new();
+        let result = out.submit(&frame);
+        assert_eq!(result, HandoffOutcome::Rejected { frame_id: 9 });
+        assert!(!out.native_scanout);
+        assert!(!out.session_active);
+        assert_eq!(frame.frame_id, 9);
+        assert_eq!(frame.surfaces.len(), 2);
+        assert!(frame.surfaces[1].z > frame.surfaces[0].z);
+        match out.simulate_complete(9) {
+            HandoffOutcome::SimulatedComplete { frame_id } => assert_eq!(frame_id, 9),
+            HandoffOutcome::Rejected { .. } => panic!("simulate"),
+        }
+        assert!(!out.native_scanout);
+    }
+
+    #[test]
+    fn trollstore_endpoint_is_not_a_submit() {
+        let end = ios_trollstore_endpoint();
+        assert!(end.submission.starts_with("unavailable"));
+        assert!(end.restore.starts_with("unavailable"));
+        assert!(!end.submission.contains("IOMobileFramebufferSwapSetLayer"));
+    }
+
+    #[test]
+    fn stop_is_not_live_graphical_restore() {
+        let mut session = DisplaySession::new();
+        session.inspect(ready_caps()).unwrap();
+        session.authorize(LabAuthorization(1)).unwrap();
+        session.activate(OwnerId(2)).unwrap();
+        session.stop().unwrap();
+        assert_eq!(session.phase(), Phase::Stopped);
+        assert_eq!(session.owner(), None);
+        assert_eq!(session.evidence(), Evidence::Mock);
     }
 }
