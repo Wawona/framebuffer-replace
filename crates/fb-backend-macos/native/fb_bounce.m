@@ -34,7 +34,13 @@ static IOSurfaceRef make_bgra(size_t w, size_t h) {
         (id)kIOSurfaceAllocSize: @(alloc),
         (id)kIOSurfacePixelFormat: @(0x42475241),
     };
-    return IOSurfaceCreate((CFDictionaryRef)props);
+    IOSurfaceRef surface = IOSurfaceCreate((CFDictionaryRef)props);
+    if (!fb_bgra_surface(surface) ||
+        IOSurfaceGetWidth(surface) != w || IOSurfaceGetHeight(surface) != h) {
+        if (surface) CFRelease(surface);
+        return NULL;
+    }
+    return surface;
 }
 
 void fb_bounce_reset(void) {

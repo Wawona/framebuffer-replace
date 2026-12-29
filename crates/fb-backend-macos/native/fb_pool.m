@@ -38,7 +38,13 @@ static IOSurfaceRef make_bgra(uint32_t w, uint32_t h) {
         (id)kIOSurfaceAllocSize: @(alloc),
         (id)kIOSurfacePixelFormat: @(0x42475241),
     };
-    return IOSurfaceCreate((CFDictionaryRef)props);
+    IOSurfaceRef surface = IOSurfaceCreate((CFDictionaryRef)props);
+    if (!fb_bgra_surface(surface) ||
+        IOSurfaceGetWidth(surface) != w || IOSurfaceGetHeight(surface) != h) {
+        if (surface) CFRelease(surface);
+        return NULL;
+    }
+    return surface;
 }
 
 static void drop_slots(void) {
