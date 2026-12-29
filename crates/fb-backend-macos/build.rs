@@ -29,4 +29,5 @@ fn main() {
     println!("cargo:rerun-if-changed=native/fb_metal.m");
     println!("cargo:rerun-if-changed=native/fb_bounce.m");
     println!("cargo:rerun-if-changed=native/fb_pool.m");
+    println!("cargo:rerun-if-changed=native/fb_checked_surface.h");
 }

@@ -13,6 +13,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <string.h>
 #include <stdint.h>
+#include "fb_checked_surface.h"
 
 static IOSurfaceID g_last_id;
 static int g_have_last;
@@ -23,8 +24,8 @@ static size_t g_h;
 static uint64_t g_bytes_copied;
 
 static IOSurfaceRef make_bgra(size_t w, size_t h) {
-    const int bpr = (int)(w * 4);
-    const int alloc = bpr * (int)h;
+    size_t bpr, alloc;
+    if (!fb_bgra_iosurface_layout(w, h, &bpr, &alloc)) return NULL;
     NSDictionary *props = @{
         (id)kIOSurfaceWidth: @(w),
         (id)kIOSurfaceHeight: @(h),
@@ -54,11 +55,9 @@ IOSurfaceRef fb_bounce_prepare(IOSurfaceRef client) {
     if (!client) {
         return NULL;
     }
+    if (!fb_bgra_surface(client)) return NULL;
     size_t w = IOSurfaceGetWidth(client);
     size_t h = IOSurfaceGetHeight(client);
-    if (w == 0 || h == 0) {
-        return NULL;
-    }
     IOSurfaceID sid = IOSurfaceGetID(client);
     if (!g_have_last || sid != g_last_id) {
         g_have_last = 1;
@@ -84,32 +83,39 @@ IOSurfaceRef fb_bounce_prepare(IOSurfaceRef client) {
     if (!bounce) {
         return NULL;
     }
-    IOSurfaceLock(client, kIOSurfaceLockReadOnly, NULL);
-    IOSurfaceLock(bounce, 0, NULL);
+    if (!fb_bgra_surface(bounce) ||
+        IOSurfaceLock(client, kIOSurfaceLockReadOnly, NULL) != 0) return NULL;
+    if (IOSurfaceLock(bounce, 0, NULL) != 0) {
+        IOSurfaceUnlock(client, kIOSurfaceLockReadOnly, NULL);
+        return NULL;
+    }
     const uint8_t *src = IOSurfaceGetBaseAddress(client);
     uint8_t *dst = IOSurfaceGetBaseAddress(bounce);
     size_t src_bpr = IOSurfaceGetBytesPerRow(client);
     size_t dst_bpr = IOSurfaceGetBytesPerRow(bounce);
-    size_t row = src_bpr < dst_bpr ? src_bpr : dst_bpr;
-    if (src && dst && row > 0) {
-        for (size_t y = 0; y < h; y++) {
+    size_t row = w * 4;
+    if (src && dst) {
+        for (size_t y = 0; y < h; y++)
             memcpy(dst + y * dst_bpr, src + y * src_bpr, row);
-            g_bytes_copied += row;
-        }
     }
-    IOSurfaceUnlock(bounce, 0, NULL);
-    IOSurfaceUnlock(client, kIOSurfaceLockReadOnly, NULL);
+    IOReturn dst_unlock = IOSurfaceUnlock(bounce, 0, NULL);
+    IOReturn src_unlock = IOSurfaceUnlock(client, kIOSurfaceLockReadOnly, NULL);
+    if (!src || !dst || dst_unlock != 0 || src_unlock != 0) return NULL;
+    if (UINT64_MAX - g_bytes_copied < row * h) g_bytes_copied = UINT64_MAX;
+    else g_bytes_copied += row * h;
     g_slot = slot;
     CFRetain(bounce);
     return bounce;
 }
 
 IOSurfaceRef fb_bounce_alloc(uint32_t w, uint32_t h, const uint8_t px[4]) {
+    if (!px) return NULL;
     IOSurfaceRef s = make_bgra(w, h);
-    if (!s) {
+    if (!s) return NULL;
+    if (!fb_bgra_surface(s) || IOSurfaceLock(s, 0, NULL) != 0) {
+        CFRelease(s);
         return NULL;
     }
-    IOSurfaceLock(s, 0, NULL);
     uint8_t *base = IOSurfaceGetBaseAddress(s);
     size_t bpr = IOSurfaceGetBytesPerRow(s);
     if (base) {
@@ -119,7 +125,11 @@ IOSurfaceRef fb_bounce_alloc(uint32_t w, uint32_t h, const uint8_t px[4]) {
             }
         }
     }
-    IOSurfaceUnlock(s, 0, NULL);
+    IOReturn unlock = IOSurfaceUnlock(s, 0, NULL);
+    if (!base || unlock != 0) {
+        CFRelease(s);
+        return NULL;
+    }
     return s;
 }
 
@@ -131,10 +141,8 @@ uint32_t fb_bounce_id(IOSurfaceRef s) {
 }
 
 int fb_bounce_pixel(IOSurfaceRef s, uint32_t x, uint32_t y, uint8_t out[4]) {
-    if (!s || !out) {
-        return -1;
-    }
-    IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+    if (!out || !fb_bgra_coord(s, x, y) ||
+        IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL) != 0) return -1;
     const uint8_t *base = IOSurfaceGetBaseAddress(s);
     size_t bpr = IOSurfaceGetBytesPerRow(s);
     if (!base) {
@@ -142,8 +150,7 @@ int fb_bounce_pixel(IOSurfaceRef s, uint32_t x, uint32_t y, uint8_t out[4]) {
         return -1;
     }
     memcpy(out, base + (size_t)y * bpr + (size_t)x * 4, 4);
-    IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
-    return 0;
+    return IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL) == 0 ? 0 : -1;
 }
 
 void fb_bounce_release(IOSurfaceRef s) {

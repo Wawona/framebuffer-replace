@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "fb_checked_surface.h"
 
 typedef struct {
     uint32_t width;
@@ -70,10 +71,12 @@ static void read_px(const uint8_t *base, uint32_t bpr, uint32_t x, uint32_t y, u
 }
 
 int fb_native_render(uint32_t width, uint32_t height, FbNativeReport *out) {
+    if (!out) return FB_BAD_SIZE;
     memset(out, 0, sizeof(*out));
     out->width = width;
     out->height = height;
-    if (width < 5 || height < 4) {
+    size_t row, bytes;
+    if (width < 5 || height < 4 || !fb_bgra_layout(width, height, &row, &bytes)) {
         out->status = FB_BAD_SIZE;
         return FB_BAD_SIZE;
     }
@@ -95,7 +98,12 @@ int fb_native_render(uint32_t width, uint32_t height, FbNativeReport *out) {
     keys[n] = kIOSurfaceBytesPerElement;
     vals[n] = CFNumberCreate(NULL, kCFNumberSInt32Type, &bpe);
     n++;
-    int row_bytes = 64;
+    int row_bytes = (int)((row + 63u) & ~(size_t)63u);
+    if ((size_t)row_bytes > FB_MAX_SURFACE_BYTES / height) {
+        for (int i = 0; i < n; i++) CFRelease(vals[i]);
+        out->status = FB_BAD_SIZE;
+        return FB_BAD_SIZE;
+    }
     keys[n] = kIOSurfaceBytesPerRow;
     vals[n] = CFNumberCreate(NULL, kCFNumberSInt32Type, &row_bytes);
     n++;
@@ -108,7 +116,9 @@ int fb_native_render(uint32_t width, uint32_t height, FbNativeReport *out) {
     for (int i = 0; i < n; i++) CFRelease(vals[i]);
     IOSurfaceRef surface = IOSurfaceCreate(props);
     CFRelease(props);
-    if (surface == NULL) {
+    if (!fb_bgra_surface(surface) ||
+        IOSurfaceGetWidth(surface) != width || IOSurfaceGetHeight(surface) != height) {
+        if (surface) CFRelease(surface);
         out->status = FB_SURFACE;
         return FB_SURFACE;
     }
@@ -169,6 +179,12 @@ int fb_native_render(uint32_t width, uint32_t height, FbNativeReport *out) {
         return FB_LOCK;
     }
     uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    if (!base) {
+        IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+        CFRelease(surface);
+        out->status = FB_LOCK;
+        return FB_LOCK;
+    }
     uint32_t w = out->width;
     uint32_t h = out->height;
     uint32_t bpr = out->bytes_per_row;
@@ -178,10 +194,10 @@ int fb_native_render(uint32_t width, uint32_t height, FbNativeReport *out) {
     read_px(base, bpr, w - 1, h - 1, out->br);
     read_px(base, bpr, 2, h - 2, out->marker);
     read_px(base, bpr, 3, 1, out->alpha);
-    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    IOReturn unlock = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     CFRelease(surface);
-    out->status = FB_OK;
-    return FB_OK;
+    out->status = unlock == 0 ? FB_OK : FB_LOCK;
+    return out->status;
 }
 
 static int paint_texture(id<MTLDevice> device, id<MTLTexture> tex, uint32_t frame, char *err, uint32_t errcap) {
@@ -225,11 +241,11 @@ static int paint_texture(id<MTLDevice> device, id<MTLTexture> tex, uint32_t fram
 
 int fb_gpu_private(uint32_t width, uint32_t height, uint32_t frame, uint8_t *packed, uint32_t cap, char *msg, uint32_t msgcap) {
     if (msg && msgcap) msg[0] = 0;
-    if (width < 5 || height < 4) {
+    size_t row, need;
+    if (width < 5 || height < 4 || !fb_bgra_layout(width, height, &row, &need)) {
         snprintf(msg, msgcap, "bad_size");
         return FB_BAD_SIZE;
     }
-    uint32_t need = width * height * 4;
     if (packed == NULL || cap < need) {
         snprintf(msg, msgcap, "bad_size");
         return FB_BAD_SIZE;
@@ -267,11 +283,11 @@ int fb_gpu_private(uint32_t width, uint32_t height, uint32_t frame, uint8_t *pac
 int fb_gpu_surface(uint32_t width, uint32_t height, uint32_t frame, uint8_t *packed, uint32_t cap,
                    uint32_t *out_bpr, uint32_t *out_id, uint64_t *out_alloc, char *msg, uint32_t msgcap) {
     if (msg && msgcap) msg[0] = 0;
-    if (width < 5 || height < 4) {
+    size_t row, need;
+    if (width < 5 || height < 4 || !fb_bgra_layout(width, height, &row, &need)) {
         snprintf(msg, msgcap, "bad_size");
         return FB_BAD_SIZE;
     }
-    uint32_t need = width * height * 4;
     if (packed == NULL || cap < need) {
         snprintf(msg, msgcap, "bad_size");
         return FB_BAD_SIZE;
@@ -281,8 +297,12 @@ int fb_gpu_surface(uint32_t width, uint32_t height, uint32_t frame, uint8_t *pac
         snprintf(msg, msgcap, "no_device");
         return FB_NO_DEVICE;
     }
-    int row_bytes = (int)(((width * 4u) + 63u) & ~63u);
+    int row_bytes = (int)((row + 63u) & ~(size_t)63u);
     if (row_bytes < 128) row_bytes = 128;
+    if ((size_t)row_bytes > FB_MAX_SURFACE_BYTES / height) {
+        snprintf(msg, msgcap, "bad_size");
+        return FB_BAD_SIZE;
+    }
     CFStringRef keys[5];
     CFTypeRef vals[5];
     int n = 0;
@@ -308,7 +328,9 @@ int fb_gpu_surface(uint32_t width, uint32_t height, uint32_t frame, uint8_t *pac
     for (int i = 0; i < n; i++) CFRelease(vals[i]);
     IOSurfaceRef surface = IOSurfaceCreate(props);
     CFRelease(props);
-    if (surface == NULL) {
+    if (!fb_bgra_surface(surface) ||
+        IOSurfaceGetWidth(surface) != width || IOSurfaceGetHeight(surface) != height) {
+        if (surface) CFRelease(surface);
         snprintf(msg, msgcap, "surface");
         return FB_SURFACE;
     }
@@ -342,11 +364,18 @@ int fb_gpu_surface(uint32_t width, uint32_t height, uint32_t frame, uint8_t *pac
         return FB_LOCK;
     }
     uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    if (!base) {
+        IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+        CFRelease(surface);
+        snprintf(msg, msgcap, "lock");
+        return FB_LOCK;
+    }
     for (uint32_t y = 0; y < sh; y++) {
         memcpy(packed + (size_t)y * sw * 4, base + (size_t)y * bpr, (size_t)sw * 4);
     }
-    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    IOReturn unlock = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     CFRelease(surface);
+    if (unlock != 0) return FB_LOCK;
     if (out_bpr) *out_bpr = bpr;
     if (out_id) *out_id = sid;
     if (out_alloc) *out_alloc = alloc;
@@ -370,10 +399,11 @@ int fb_macos_main_display(uint32_t *out_id, uint32_t *out_w, uint32_t *out_h) {
     return 0;
 }
 
-int fb_pool_metal_store(uint32_t surface_id, uint64_t generation, const uint8_t *src, uint32_t w, uint32_t h, uint32_t src_stride) {
+/* Called only while Rust's PoolSession keeps the singleton exclusively owned. */
+int fb_pool_metal_store(uint32_t surface_id, uint64_t generation, const uint8_t *src, size_t src_len, uint32_t w, uint32_t h, uint32_t src_stride) {
     extern IOSurfaceRef fb_pool_checked_surface(uint32_t surface_id, uint64_t generation);
     extern void fb_pool_note_copied(uint64_t bytes);
-    if (!src || w == 0 || h == 0 || src_stride < w * 4) {
+    if (!src || !fb_bgra_source(w, h, src_stride, src_len)) {
         return -1;
     }
     IOSurfaceRef surface = fb_pool_checked_surface(surface_id, generation);
@@ -402,6 +432,7 @@ int fb_pool_metal_store(uint32_t surface_id, uint64_t generation, const uint8_t 
     id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLCommandBuffer> cmd = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    if (buf == nil || queue == nil || cmd == nil || blit == nil) return -3;
     [blit copyFromBuffer:buf
              sourceOffset:0
         sourceBytesPerRow:src_stride

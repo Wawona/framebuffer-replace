@@ -258,6 +258,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn ordinary_display_is_not_ownership() {
         let d = query_ordinary_main_display().expect("cg");
@@ -270,6 +271,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn same_iosurface_id_bounces_to_a_new_object() {
+        let _guard = BOUNCE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         unsafe {
             crate::bounce_ffi::fb_bounce_reset();
             let px = [9u8, 8, 7, 255];
@@ -288,6 +290,9 @@ mod tests {
             let mut got = [0u8; 4];
             assert_eq!(crate::bounce_ffi::fb_bounce_pixel(second, 1, 1, got.as_mut_ptr()), 0);
             assert_eq!(got, px);
+            assert_eq!(crate::bounce_ffi::fb_bounce_pixel(second, 2, 0, got.as_mut_ptr()), -1);
+            assert_eq!(crate::bounce_ffi::fb_bounce_pixel(second, 0, u32::MAX, got.as_mut_ptr()), -1);
+            assert!(crate::bounce_ffi::fb_bounce_alloc(u32::MAX, 2, px.as_ptr()).is_null());
             assert!(crate::bounce_ffi::fb_bounce_bytes_copied() >= 16);
             assert!(crate::bounce_ffi::fb_bounce_prepare(std::ptr::null_mut()).is_null());
             crate::bounce_ffi::fb_bounce_release(first);
@@ -300,128 +305,240 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn rotating_slots_do_not_copy_and_stay_checked_out() {
-        unsafe {
-            assert_eq!(crate::bounce_ffi::fb_pool_configure(0, 4), -1);
-            assert_eq!(crate::bounce_ffi::fb_pool_configure(2, 2), 0);
-            let mut gen_a = 0u64;
-            let mut gen_b = 0u64;
-            let mut gen_c = 0u64;
-            let a = crate::bounce_ffi::fb_pool_acquire(&mut gen_a);
-            let b = crate::bounce_ffi::fb_pool_acquire(&mut gen_b);
-            let c = crate::bounce_ffi::fb_pool_acquire(&mut gen_c);
-            assert_ne!(a, 0);
-            assert_ne!(a, b);
-            assert_ne!(b, c);
-            assert_eq!(crate::bounce_ffi::fb_pool_acquire(&mut gen_a), 0);
-            let px = [4u8, 5, 6, 255];
-            assert_eq!(crate::bounce_ffi::fb_pool_paint(a, px.as_ptr()), 0);
-            let mut got = [0u8; 4];
-            assert_eq!(crate::bounce_ffi::fb_pool_pixel(a, 0, 1, got.as_mut_ptr()), 0);
-            assert_eq!(got, px);
-            assert_eq!(crate::bounce_ffi::fb_pool_bytes_copied(), 0);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(a, 0), -1);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(a, gen_a), 0);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(a, gen_a), -1);
-            let mut gen_again = 0u64;
-            let again = crate::bounce_ffi::fb_pool_acquire(&mut gen_again);
-            assert_eq!(again, a);
-            assert_ne!(gen_again, gen_a);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(again, gen_a), -1);
-            assert_eq!(crate::bounce_ffi::fb_pool_acquire(&mut gen_a), 0);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(c, gen_b), -1);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(c, gen_c), 0);
-            assert_eq!(crate::bounce_ffi::fb_pool_configure(3, 3), -2);
-            assert_eq!(crate::bounce_ffi::fb_pool_pixel(again, 0, 0, got.as_mut_ptr()), 0);
-            crate::bounce_ffi::fb_pool_retire(b);
-            assert_ne!(crate::bounce_ffi::fb_pool_acquire(&mut gen_b), b);
-            crate::bounce_ffi::fb_pool_shutdown();
-        }
+        let pool = PoolSession::new();
+        assert_eq!(pool.configure(0, 4), -1);
+        assert_eq!(pool.configure(2, 2), 0);
+        let mut gen_a = 0u64;
+        let mut gen_b = 0u64;
+        let mut gen_c = 0u64;
+        let a = pool.acquire(&mut gen_a);
+        let b = pool.acquire(&mut gen_b);
+        let c = pool.acquire(&mut gen_c);
+        assert_ne!(a, 0);
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        let mut unused = 0;
+        assert_eq!(pool.acquire(&mut unused), 0);
+        let px = [4u8, 5, 6, 255];
+        let before = pool.bytes_copied();
+        assert_eq!(pool.paint(a, px), 0);
+        assert_eq!(pool.pixel(a, 0, 1), Ok(px));
+        assert_eq!(pool.bytes_copied(), before);
+        assert_eq!(pool.complete(a, 0), -1);
+        assert_eq!(pool.complete(a, gen_a), 0);
+        assert_eq!(pool.complete(a, gen_a), -1);
+        let mut gen_again = 0u64;
+        let again = pool.acquire(&mut gen_again);
+        assert_eq!(again, a);
+        assert_ne!(gen_again, gen_a);
+        assert_eq!(pool.complete(again, gen_a), -1);
+        assert_eq!(pool.acquire(&mut unused), 0);
+        assert_eq!(pool.complete(c, gen_b), -1);
+        assert_eq!(pool.complete(c, gen_c), 0);
+        assert_eq!(pool.configure(3, 3), -2);
+        assert!(pool.pixel(again, 0, 0).is_ok());
+        pool.retire(b);
+        assert_ne!(pool.acquire(&mut unused), b);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn stale_metal_store_does_not_count_a_copy() {
-        unsafe {
-            assert_eq!(crate::bounce_ffi::fb_pool_configure(2, 2), 0);
-            let mut gen = 0u64;
-            let id = crate::bounce_ffi::fb_pool_acquire(&mut gen);
-            assert_ne!(id, 0);
-            let before = crate::bounce_ffi::fb_pool_bytes_copied();
-            let px = [1u8, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255];
-            assert_eq!(crate::bounce_ffi::fb_pool_metal_store(id, 0, px.as_ptr(), 2, 2, 8), -1);
-            assert_eq!(crate::bounce_ffi::fb_pool_bytes_copied(), before);
-            assert_eq!(crate::bounce_ffi::fb_pool_simulated_complete(id, gen), 0);
-            crate::bounce_ffi::fb_pool_shutdown();
-        }
+        let pool = PoolSession::new();
+        assert_eq!(pool.configure(2, 2), 0);
+        let mut gen = 0u64;
+        let id = pool.acquire(&mut gen);
+        assert_ne!(id, 0);
+        let before = pool.bytes_copied();
+        let px = [1u8, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255];
+        assert_eq!(pool.metal_store(id, 0, &px, 2, 2, 8), -1);
+        assert_eq!(pool.bytes_copied(), before);
+        assert_eq!(pool.complete(id, gen), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn invalid_pool_layout_and_pixels_fail_without_copy() {
+        let pool = PoolSession::new();
+        assert_eq!(pool.configure(u32::MAX, 2), -1);
+        assert_eq!(pool.configure(16384, 16384), -1);
+        assert_eq!(render_native(u32::MAX, 4), Err(NativeError::BadSize));
+        assert_eq!(pool.configure(2, 2), 0);
+        let mut gen = 0;
+        let id = pool.acquire(&mut gen);
+        assert_ne!(id, 0);
+        let before = pool.bytes_copied();
+        assert_eq!(pool.metal_store(id, gen, &[0; 15], 2, 2, 8), -1);
+        assert_eq!(pool.metal_store(id, gen, &[0; 16], 2, 2, 4), -1);
+        assert_eq!(pool.metal_store(id, gen, &[0; 16], u32::MAX, 2, 8), -1);
+        assert_eq!(pool.metal_store(id, gen, &[0; 16], 2, 2, u32::MAX), -1);
+        assert_eq!(pool.metal_store(id, gen, &[0; 16], 1, 2, 8), -1);
+        // A direct C-boundary short buffer is refused as well (not just Rust).
+        assert_eq!(unsafe { pool_ffi::fb_pool_metal_store(id, gen, [0; 15].as_ptr(), 15, 2, 2, 8) }, -1);
+        assert!(pool.pixel(id, 2, 0).is_err());
+        assert!(pool.pixel(id, 0, u32::MAX).is_err());
+        assert_eq!(pool.bytes_copied(), before);
+        let px = [1u8, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255, 1, 2, 3, 255];
+        assert_eq!(pool.metal_store(id, gen, &px, 2, 2, 8), 0);
+        assert_eq!(pool.pixel(id, 1, 1), Ok([1, 2, 3, 255]));
+        assert_eq!(pool.complete(id, gen), 0);
+        assert!(pool.pixel(id, 0, 0).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concurrent_owner_cannot_clear_inflight_pool() {
+        let pool = PoolSession::new();
+        assert_eq!(pool.configure(2, 2), 0);
+        let mut gen = 0;
+        let id = pool.acquire(&mut gen);
+        assert_ne!(id, 0);
+        // A second caller cannot get a token to configure or shut down the
+        // singleton while a live owner exists.
+        assert!(std::thread::spawn(|| PoolSession::try_new().is_none()).join().unwrap());
+        assert_eq!(pool.configure(3, 3), -2);
+        assert_eq!(pool.paint(id, [5, 6, 7, 255]), 0);
+        assert_eq!(pool.pixel(id, 1, 1), Ok([5, 6, 7, 255]));
+        assert_eq!(pool.complete(id, gen), 0);
+        drop(pool);
+        // A fresh owner is admitted after Drop. Other tests may acquire
+        // the lock first, so wait rather than assert a racy try_lock.
+        std::thread::spawn(move || {
+            let next = PoolSession::new();
+            assert_eq!(next.configure(2, 2), 0);
+            let mut next_gen = 0;
+            let next_id = next.acquire(&mut next_gen);
+            assert_ne!(next_id, 0);
+            assert_ne!(next_gen, gen);
+            assert_eq!(next.complete(next_id, gen), -1);
+            assert_eq!(next.complete(next_id, next_gen), 0);
+        }).join().unwrap();
     }
 }
 
-/// Same-id IOSurface bounce. Returns a +1 reference. Not scanout.
 #[cfg(target_os = "macos")]
-pub fn bounce_prepare(client: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
+static BOUNCE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Same-id IOSurface bounce. Returns a +1 reference. Not scanout.
+///
+/// # Safety
+/// A non-null `client` must be a live, non-planar BGRA IOSurfaceRef whose
+/// lifetime and contents the caller controls for the duration of this call.
+/// The caller must release the returned +1 reference. Do not call raw native
+/// bounce functions outside the shared lock.
+#[cfg(target_os = "macos")]
+pub unsafe fn bounce_prepare(client: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
     unsafe extern "C" {
         fn fb_bounce_prepare(client: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     }
+    let _guard = BOUNCE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     unsafe { fb_bounce_prepare(client) }
 }
 
 #[cfg(target_os = "macos")]
-pub fn pool_configure(w: u32, h: u32) -> i32 {
-    unsafe extern "C" {
-        fn fb_pool_configure(w: u32, h: u32) -> i32;
-    }
-    unsafe { fb_pool_configure(w, h) }
+static POOL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Exclusive ownership of the process-wide lab pool. This token is !Send
+/// and !Sync, so even a shared reference cannot enter native code on a
+/// second thread. Native calls are available
+/// only through the owner; Drop releases every slot before the lock is
+/// unlocked (also on a Rust test panic). Holding the guard for the whole
+/// lifecycle prevents a second caller from tearing down a borrowed surface.
+///
+/// ```compile_fail
+/// use fb_backend_macos::PoolSession;
+/// let owner = PoolSession::new();
+/// std::thread::spawn(move || drop(owner));
+/// ```
+/// ```compile_fail
+/// use fb_backend_macos::PoolSession;
+/// let owner = PoolSession::new();
+/// std::thread::scope(|scope| { scope.spawn(|| owner.bytes_copied()); });
+/// ```
+#[cfg(target_os = "macos")]
+pub struct PoolSession {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 #[cfg(target_os = "macos")]
-pub fn pool_acquire(generation: &mut u64) -> u32 {
-    unsafe extern "C" {
-        fn fb_pool_acquire(generation: *mut u64) -> u32;
+impl PoolSession {
+    /// Wait until the singleton is available. Do not nest owners on one thread.
+    pub fn new() -> Self {
+        Self { _guard: POOL_LOCK.lock().unwrap_or_else(|p| p.into_inner()), _thread_bound: std::marker::PhantomData }
     }
-    unsafe { fb_pool_acquire(generation) }
+    /// Nonblocking admission. A second owner cannot configure or shut down
+    /// the pool while a session exists.
+    pub fn try_new() -> Option<Self> {
+        let guard = match POOL_LOCK.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
+        Some(Self { _guard: guard, _thread_bound: std::marker::PhantomData })
+    }
+    pub fn configure(&self, w: u32, h: u32) -> i32 {
+        unsafe { pool_ffi::fb_pool_configure(w, h) }
+    }
+    pub fn acquire(&self, generation: &mut u64) -> u32 {
+        unsafe { pool_ffi::fb_pool_acquire(generation) }
+    }
+    pub fn metal_store(&self, id: u32, generation: u64, src: &[u8], w: u32, h: u32, stride: u32) -> i32 {
+        let Some(row) = w.checked_mul(4) else { return -1; };
+        let Some(required) = (stride as usize).checked_mul(h as usize) else { return -1; };
+        if w == 0 || h == 0 || stride < row || stride % 4 != 0 || src.len() < required {
+            return -1;
+        }
+        unsafe { pool_ffi::fb_pool_metal_store(id, generation, src.as_ptr(), src.len(), w, h, stride) }
+    }
+    pub fn pixel(&self, id: u32, x: u32, y: u32) -> Result<[u8; 4], i32> {
+        let mut out = [0u8; 4];
+        let rc = unsafe { pool_ffi::fb_pool_pixel(id, x, y, out.as_mut_ptr()) };
+        if rc == 0 { Ok(out) } else { Err(rc) }
+    }
+    pub fn complete(&self, id: u32, generation: u64) -> i32 {
+        unsafe { pool_ffi::fb_pool_simulated_complete(id, generation) }
+    }
+    pub fn bytes_copied(&self) -> u64 {
+        unsafe { pool_ffi::fb_pool_bytes_copied() }
+    }
+    #[cfg(test)]
+    fn paint(&self, id: u32, pixel: [u8; 4]) -> i32 {
+        unsafe { pool_ffi::fb_pool_paint(id, pixel.as_ptr()) }
+    }
+    #[cfg(test)]
+    fn retire(&self, id: u32) {
+        unsafe { pool_ffi::fb_pool_retire(id) }
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub fn pool_metal_store(id: u32, generation: u64, src: &[u8], w: u32, h: u32, stride: u32) -> i32 {
-    unsafe extern "C" {
-        fn fb_pool_metal_store(id: u32, generation: u64, src: *const u8, w: u32, h: u32, stride: u32) -> i32;
-    }
-    unsafe { fb_pool_metal_store(id, generation, src.as_ptr(), w, h, stride) }
+impl Default for PoolSession {
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(target_os = "macos")]
-pub fn pool_pixel(id: u32, x: u32, y: u32) -> [u8; 4] {
-    unsafe extern "C" {
-        fn fb_pool_pixel(id: u32, x: u32, y: u32, out: *mut u8) -> i32;
+impl Drop for PoolSession {
+    fn drop(&mut self) {
+        unsafe { pool_ffi::fb_pool_shutdown(); }
     }
-    let mut out = [0u8; 4];
-    let rc = unsafe { fb_pool_pixel(id, x, y, out.as_mut_ptr()) };
-    assert_eq!(rc, 0);
-    out
 }
 
 #[cfg(target_os = "macos")]
-pub fn pool_complete(id: u32, generation: u64) -> i32 {
+mod pool_ffi {
     unsafe extern "C" {
-        fn fb_pool_simulated_complete(id: u32, generation: u64) -> i32;
+        pub fn fb_pool_configure(w: u32, h: u32) -> i32;
+        pub fn fb_pool_acquire(generation: *mut u64) -> u32;
+        pub fn fb_pool_pixel(id: u32, x: u32, y: u32, out: *mut u8) -> i32;
+        pub fn fb_pool_simulated_complete(id: u32, generation: u64) -> i32;
+        pub fn fb_pool_metal_store(id: u32, generation: u64, src: *const u8, src_len: usize, w: u32, h: u32, stride: u32) -> i32;
+        pub fn fb_pool_bytes_copied() -> u64;
+        pub fn fb_pool_shutdown();
+        #[cfg(test)]
+        pub fn fb_pool_paint(id: u32, px: *const u8) -> i32;
+        #[cfg(test)]
+        pub fn fb_pool_retire(id: u32);
     }
-    unsafe { fb_pool_simulated_complete(id, generation) }
-}
-
-#[cfg(target_os = "macos")]
-pub fn pool_bytes_copied() -> u64 {
-    unsafe extern "C" {
-        fn fb_pool_bytes_copied() -> u64;
-    }
-    unsafe { fb_pool_bytes_copied() }
-}
-
-#[cfg(target_os = "macos")]
-pub fn pool_shutdown() {
-    unsafe extern "C" {
-        fn fb_pool_shutdown();
-    }
-    unsafe { fb_pool_shutdown() }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -435,15 +552,6 @@ mod bounce_ffi {
         pub fn fb_bounce_release(s: *mut c_void);
         pub fn fb_bounce_prepare(client: *mut c_void) -> *mut c_void;
         pub fn fb_bounce_bytes_copied() -> u64;
-        pub fn fb_pool_configure(w: u32, h: u32) -> i32;
-        pub fn fb_pool_acquire(generation: *mut u64) -> u32;
-        pub fn fb_pool_paint(id: u32, px: *const u8) -> i32;
-        pub fn fb_pool_pixel(id: u32, x: u32, y: u32, out: *mut u8) -> i32;
-        pub fn fb_pool_simulated_complete(id: u32, generation: u64) -> i32;
-        pub fn fb_pool_metal_store(id: u32, generation: u64, src: *const u8, w: u32, h: u32, stride: u32) -> i32;
-        pub fn fb_pool_retire(id: u32);
-        pub fn fb_pool_bytes_copied() -> u64;
-        pub fn fb_pool_shutdown();
     }
 }
 
